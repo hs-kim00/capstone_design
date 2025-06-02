@@ -27,11 +27,11 @@ class VoiceAnalyzer:
         self.CHANNELS = 1        # 채널 (1은 모노, 2는 스테레오)
         self.recordings = []      # 녹음 데이터를 저장할 리스트
         self.DEVICE_ID = 1
-        self.CHUNK = 1024
+        self.CHUNK = 2048
         self.FORMAT = pyaudio.paInt16
 
     def convert_to_wav(self, input_file, output_file):
-        """ffmpeg를 사용하여 음성을 wav 파일로 변환"""
+        """ffmpeg를 사용하여 음성을 flac 파일로 변환"""
         command = [
             self.FFMPEG_PATH, "-i", input_file, 
             "-c:a", "flac", "-y", output_file
@@ -78,55 +78,134 @@ class VoiceAnalyzer:
     def analyze_audio(self, filename):
         print(f"{filename} 분석을 시작합니다...")
         snd = parselmouth.Sound(filename)
-        
-        # 스택트로그램 만들기기
+
+        # 스펙트로그램 정보 저장
         spectrogram = snd.to_spectrogram()
-        # 스펙트로그램 값 추출
         Sxx = spectrogram.values
-        # 시간과 주파수 축 생성
         times = np.linspace(0, spectrogram.xmax, Sxx.shape[1])
         frequencies = np.linspace(0, spectrogram.ymax, Sxx.shape[0])
         temp_array = [Sxx, times, frequencies]
 
         # 피치 분석
-        pitch = snd.to_pitch(pitch_ceiling = 300, pitch_floor = 75)
-        # pitch = call(snd, "To Pitch", 0.0, 75, 300)
+        pitch = snd.to_pitch(pitch_ceiling=300, pitch_floor=75)
         pitchs = pitch.selected_array['frequency']
-        pitchs_cleaned = pitch.selected_array['frequency']
+        pitchs_cleaned = np.copy(pitchs)
         pitchs_cleaned[pitchs_cleaned == 0] = np.nan
         mean_pitch = np.nanmean(pitchs_cleaned)
-        
-        # 강도 분석 and 정지시간
-        intensity_threshold=60.0
+        pitch_time_step = pitch.get_time_step()
+
+        # 강도 분석
+        intensity_threshold = 60.0
+        intensity_cleaned = []
         intensity = call(snd, "To Intensity", 75, 0.0, "yes")
         intensity_values = intensity.values[0]
-        mean_intensity = np.mean(intensity_values)
-        time_step = intensity.get_time_step()
+        base_mean = np.mean(intensity_values)
 
-        # intensity가 threshold 이하인 구간을 정지로 간주
+        # 평균보다 10 이상 큰 값만 저장
+        intensity_cleaned = [v for v in intensity_values if v >= (base_mean + 10)]
+
+        # 평균 계산
+        cleaned_mean = np.nanmean(intensity_cleaned) if intensity_cleaned else np.nan
+        mean_intensity = base_mean if np.isnan(cleaned_mean) else max(cleaned_mean, base_mean)
+        intensity_time_step = intensity.get_time_step()
+
+        # 발화 침묵 시간 계산
         pause_mask = intensity_values < intensity_threshold
         pause_percentage = (np.sum(pause_mask) / len(intensity_values)) * 100
         cumulative_pause = np.cumsum(pause_mask)
-        
-        # 지터 분석
-        point_process = call(snd, "To PointProcess (periodic, cc)", 75, 300)
-        jitter_local = call(point_process, "Get jitter (local)", 0, 0, 0.0001, 0.02, 1.3)
-        
-        # 쉬머 분석
-        shimmer_local = call([snd, point_process], "Get shimmer (local)", 0, 0, 0.0001, 0.02, 1.3, 1.6)
-        
-        return (mean_pitch, mean_intensity, jitter_local, shimmer_local, pitchs, 
-                pitchs_cleaned, intensity_values, temp_array, pause_percentage, cumulative_pause)
+
+        ### ✅ 유의미한 발화 구간 추출(shimmer를 구하기 위한 intensity를 기준으로 추출)
+        min_voiced_duration = 0.3  # 초 단위
+        shimmer_segments = []
+        current_segment = []
+
+        for i, value in enumerate(intensity_values):
+            if value >= intensity_threshold:
+                current_segment.append(i)
+            else:
+                if current_segment:
+                    if len(current_segment) > 1:
+                        start_idx = current_segment[0]
+                        end_idx = current_segment[-1]
+                        duration = (end_idx - start_idx + 1) * intensity_time_step
+                        if duration >= min_voiced_duration:
+                            shimmer_segments.append((start_idx * intensity_time_step, (end_idx + 1) * intensity_time_step))
+                    current_segment = []
+
+        # 마지막 segment 처리
+        if current_segment:
+            start_idx = current_segment[0]
+            end_idx = current_segment[-1]
+            duration = (end_idx - start_idx + 1) * intensity_time_step
+            if duration >= min_voiced_duration:
+                shimmer_segments.append((start_idx * intensity_time_step, (end_idx + 1) * intensity_time_step))
+
+        ### 유의미한 pitch 구간 추출(jitter의 정확한 값을 추출하기 위함)
+        jitter_segments = []
+        current_segment = []
+
+        for i, value in enumerate(pitchs):
+            if value > 0:
+                current_segment.append(i)
+            else:
+                if current_segment:
+                    if len(current_segment) > 1:
+                        start_idx = current_segment[0]
+                        end_idx = current_segment[-1]
+                        duration = (end_idx - start_idx + 1) * pitch_time_step
+                        if duration >= min_voiced_duration:
+                            jitter_segments.append((start_idx * pitch_time_step, (end_idx + 1) * pitch_time_step))
+                    current_segment = []
+        if current_segment:
+            start_idx = current_segment[0]
+            end_idx = current_segment[-1]
+            duration = (end_idx - start_idx + 1) * pitch_time_step
+            if duration >= min_voiced_duration:
+                jitter_segments.append((start_idx * pitch_time_step, (end_idx + 1) * pitch_time_step))
+
+
+        # ⚠️ shimmer용 구간 없으면 분석 불가
+        if not shimmer_segments:
+            print("⚠️ 유의미한 발화 구간이 감지되지 않았습니다. shimmer 분석 불가능")
+            shimmer_local = None
+        else:
+            shimmer_sounds = [snd.extract_part(from_time=start, to_time=end, preserve_times=False) for start, end in shimmer_segments]
+            combined_shimmer_sound = parselmouth.Sound.concatenate(shimmer_sounds)
+            point_process_shimmer = call(combined_shimmer_sound, "To PointProcess (periodic, cc)", 75, 300)
+            shimmer_local = call([combined_shimmer_sound, point_process_shimmer], "Get shimmer (local)", 0, 0, 0.0001, 0.02, 1.3, 1.6)
+
+        # ⚠️ jitter용 구간 없으면 분석 불가
+        if not jitter_segments:
+            print("⚠️ 유의미한 발화 구간이 감지되지 않았습니다. jitter 분석 불가능")
+            jitter_local = None
+        else:
+            jitter_sounds = [snd.extract_part(from_time=start, to_time=end, preserve_times=False) for start, end in jitter_segments]
+            combined_jitter_sound = parselmouth.Sound.concatenate(jitter_sounds)
+            point_process_jitter = call(combined_jitter_sound, "To PointProcess (periodic, cc)", 75, 300)
+            jitter_local = call(point_process_jitter, "Get jitter (local)", 0, 0, 0.0001, 0.02, 1.3)
+
+        return (
+            mean_pitch,
+            mean_intensity,
+            jitter_local,
+            shimmer_local,
+            pitchs,
+            pitchs_cleaned,
+            intensity_values,
+            temp_array,
+            pause_percentage,
+            cumulative_pause
+        )
 
 
     def calScore(self, mean_pitch, mean_intensity, jitter, shimmer, pause_percentage):
-        if mean_pitch >= 80 and mean_pitch <= 120:
+        if mean_pitch >= 80 and mean_pitch <= 100:
             result_pitch =  1
-        elif mean_pitch <= 140:
+        elif mean_pitch <= 110:
             result_pitch = 2
-        elif mean_pitch <= 160:
+        elif mean_pitch <= 120:
             result_pitch = 3
-        elif mean_pitch <= 180:
+        elif mean_pitch <= 130:
             result_pitch = 4
         else:
             result_pitch = 5
@@ -142,40 +221,67 @@ class VoiceAnalyzer:
         else:
             result_intensity = 5
 
-        if jitter <= 0.1:
+        if jitter is None or np.isnan(jitter):
+            result_jitter =  0  # 분석 실패 시 0점
+        if jitter < 0.02:
             result_jitter = 1
-        elif jitter <= 0.5:
+        elif jitter < 0.03:
+            result_jitter = 2
+        elif jitter < 0.035:
             result_jitter = 3
+        elif jitter < 0.045:
+            result_jitter = 4
         else:
             result_jitter = 5
 
-        if shimmer <= 0.3:
+        if shimmer is None or np.isnan(shimmer):
+            result_shimmer =  0
+        if shimmer < 0.17:
             result_shimmer = 1
-        elif shimmer <= 0.5:
+        elif shimmer < 0.22:
+            result_shimmer = 2
+        elif shimmer < 0.27:
             result_shimmer = 3
+        elif shimmer < 0.35:
+            result_shimmer = 4
         else:
             result_shimmer = 5
 
-        if pause_percentage <= 20:
+        if pause_percentage <= 30:
             result_pause = 1
-        elif pause_percentage <= 35:
+        elif pause_percentage <= 40:
             result_pause = 2
-        elif pause_percentage <= 50:
+        elif pause_percentage <= 55:
             result_pause = 3
-        elif pause_percentage <= 65:
+        elif pause_percentage <= 70:
             result_pause = 4
         else:
             result_pause = 5
-        
-        resultCal = (result_pitch + result_intensity + result_jitter + result_shimmer
-                         + result_pause)
-        if resultCal <= 8:
+            
+        weights = {
+        "pitch": 0.2,
+        "intensity": 0.3,
+        "jitter": 0.3,
+        "shimmer": 0.1,
+        "pause": 0.1
+        }
+
+        # 종합 점수 계산
+        total_score = (
+            result_pitch * weights["pitch"] +
+            result_intensity * weights["intensity"] +
+            result_jitter * weights["jitter"] +
+            result_shimmer * weights["shimmer"] +
+            result_pause * weights["pause"]
+        )
+
+        if total_score <= 1.5:
             result_score = 1
-        elif resultCal <= 12:
+        elif total_score <= 2.5:
             result_score = 2
-        elif resultCal <= 16:
+        elif total_score <= 3.5:
             result_score = 3
-        elif resultCal <= 20:
+        elif total_score <= 4.5:
             result_score = 4
         else:
             result_score = 5

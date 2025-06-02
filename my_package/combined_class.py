@@ -154,8 +154,9 @@ class CombinedAnalyzer:
 
     def start_recording(self):
         """VoiceAnalyzer의 녹음 시작 함수 호출"""
-        self.voice_analyzer.mainRecord("녹음 시작")
         messagebox.showinfo("녹음 시작", "녹음이 시작되었습니다.")
+        self.voice_analyzer.mainRecord("녹음 시작")
+
         
     def stop_recording_and_save(self, filename):
         """VoiceAnalyzer의 녹음 종료 후 저장 함수 호출"""
@@ -257,20 +258,23 @@ class CombinedAnalyzer:
         # AU25, AU5, AU1 or AU4, AU12 or AU15 => 최대 20점
         face_count = len(face_scores)
         total_score = 0
-        for score in face_scores:
-            if score < 3:
-                face_count -= 1
-            else:
-                total_score += score
-        average_score = total_score / face_count
+        try:           
+            for score in face_scores:
+                if score < 1:
+                    face_count -= 1
+                else:
+                    total_score += score
+            average_score = total_score / face_count
+        except ZeroDivisionError:
+            average_score = 0
 
-        if 0 <= average_score < 3:
+        if 0 <= average_score < 2:
             face_result = 1
-        elif average_score < 6:
+        elif average_score < 4:
             face_result = 2
-        elif average_score < 10:
+        elif average_score < 7:
             face_result = 3
-        elif average_score < 13:
+        elif average_score < 11:
             face_result = 4
         else:
             face_result = 5

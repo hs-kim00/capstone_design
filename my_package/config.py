@@ -5,7 +5,7 @@ def resource_path(relative_path):
     """PyInstaller로 빌드된 실행 파일이 리소스를 찾을 수 있도록 경로를 처리합니다."""
     
     if getattr(sys, 'frozen', False):  # PyInstaller로 빌드된 실행 파일일 경우
-        base_path = sys._MEIPASS  # PyInstaller에서 제공하는 임시 디렉토리 경로
+        base_path = os.path.dirname(sys.executable)
     else:
         base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 개발 중일 경우, 현재 파일 경로
 
