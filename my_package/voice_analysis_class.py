@@ -86,13 +86,14 @@ class VoiceAnalyzer:
         frequencies = np.linspace(0, spectrogram.ymax, Sxx.shape[0])
         temp_array = [Sxx, times, frequencies]
 
+
         # 피치 분석
         pitch = snd.to_pitch(pitch_ceiling=300, pitch_floor=75)
         pitchs = pitch.selected_array['frequency']
         pitchs_cleaned = np.copy(pitchs)
         pitchs_cleaned[pitchs_cleaned == 0] = np.nan
         mean_pitch = np.nanmean(pitchs_cleaned)
-        pitch_time_step = pitch.get_time_step()
+
 
         # 강도 분석
         intensity_threshold = 60.0
@@ -100,101 +101,42 @@ class VoiceAnalyzer:
         intensity = call(snd, "To Intensity", 75, 0.0, "yes")
         intensity_values = intensity.values[0]
         base_mean = np.mean(intensity_values)
-
         # 평균보다 10 이상 큰 값만 저장
         intensity_cleaned = [v for v in intensity_values if v >= (base_mean + 10)]
-
         # 평균 계산
         cleaned_mean = np.nanmean(intensity_cleaned) if intensity_cleaned else np.nan
         mean_intensity = base_mean if np.isnan(cleaned_mean) else max(cleaned_mean, base_mean)
-        intensity_time_step = intensity.get_time_step()
+
+        # pitch 범위 설정
+        min_pitch = 75  # Hz
+        max_pitch = 300  # Hz
+
+        # PointProcess 생성
+        point_process = call(snd, "To PointProcess (periodic, cc)", min_pitch, max_pitch)
+        
+        # 모든 주기(All periods) jitter(local) 계산 (범위 0~0: 전체 구간)
+        jitter_local_all_periods = call(point_process, "Get jitter (local)", 0, 0, 0, 0, 1.3)
+
+        # ✅ Shimmer (local)
+        shimmer_local = call([snd, point_process], "Get shimmer (local)", 0, 0, 0, 0, 1.3, 1.6)
 
         # 발화 침묵 시간 계산
         pause_mask = intensity_values < intensity_threshold
         pause_percentage = (np.sum(pause_mask) / len(intensity_values)) * 100
         cumulative_pause = np.cumsum(pause_mask)
-
-        ### ✅ 유의미한 발화 구간 추출(shimmer를 구하기 위한 intensity를 기준으로 추출)
-        min_voiced_duration = 0.3  # 초 단위
-        shimmer_segments = []
-        current_segment = []
-
-        for i, value in enumerate(intensity_values):
-            if value >= intensity_threshold:
-                current_segment.append(i)
-            else:
-                if current_segment:
-                    if len(current_segment) > 1:
-                        start_idx = current_segment[0]
-                        end_idx = current_segment[-1]
-                        duration = (end_idx - start_idx + 1) * intensity_time_step
-                        if duration >= min_voiced_duration:
-                            shimmer_segments.append((start_idx * intensity_time_step, (end_idx + 1) * intensity_time_step))
-                    current_segment = []
-
-        # 마지막 segment 처리
-        if current_segment:
-            start_idx = current_segment[0]
-            end_idx = current_segment[-1]
-            duration = (end_idx - start_idx + 1) * intensity_time_step
-            if duration >= min_voiced_duration:
-                shimmer_segments.append((start_idx * intensity_time_step, (end_idx + 1) * intensity_time_step))
-
-        ### 유의미한 pitch 구간 추출(jitter의 정확한 값을 추출하기 위함)
-        jitter_segments = []
-        current_segment = []
-
-        for i, value in enumerate(pitchs):
-            if value > 0:
-                current_segment.append(i)
-            else:
-                if current_segment:
-                    if len(current_segment) > 1:
-                        start_idx = current_segment[0]
-                        end_idx = current_segment[-1]
-                        duration = (end_idx - start_idx + 1) * pitch_time_step
-                        if duration >= min_voiced_duration:
-                            jitter_segments.append((start_idx * pitch_time_step, (end_idx + 1) * pitch_time_step))
-                    current_segment = []
-        if current_segment:
-            start_idx = current_segment[0]
-            end_idx = current_segment[-1]
-            duration = (end_idx - start_idx + 1) * pitch_time_step
-            if duration >= min_voiced_duration:
-                jitter_segments.append((start_idx * pitch_time_step, (end_idx + 1) * pitch_time_step))
-
-
-        # ⚠️ shimmer용 구간 없으면 분석 불가
-        if not shimmer_segments:
-            print("⚠️ 유의미한 발화 구간이 감지되지 않았습니다. shimmer 분석 불가능")
-            shimmer_local = None
-        else:
-            shimmer_sounds = [snd.extract_part(from_time=start, to_time=end, preserve_times=False) for start, end in shimmer_segments]
-            combined_shimmer_sound = parselmouth.Sound.concatenate(shimmer_sounds)
-            point_process_shimmer = call(combined_shimmer_sound, "To PointProcess (periodic, cc)", 75, 300)
-            shimmer_local = call([combined_shimmer_sound, point_process_shimmer], "Get shimmer (local)", 0, 0, 0.0001, 0.02, 1.3, 1.6)
-
-        # ⚠️ jitter용 구간 없으면 분석 불가
-        if not jitter_segments:
-            print("⚠️ 유의미한 발화 구간이 감지되지 않았습니다. jitter 분석 불가능")
-            jitter_local = None
-        else:
-            jitter_sounds = [snd.extract_part(from_time=start, to_time=end, preserve_times=False) for start, end in jitter_segments]
-            combined_jitter_sound = parselmouth.Sound.concatenate(jitter_sounds)
-            point_process_jitter = call(combined_jitter_sound, "To PointProcess (periodic, cc)", 75, 300)
-            jitter_local = call(point_process_jitter, "Get jitter (local)", 0, 0, 0.0001, 0.02, 1.3)
-
+            
         return (
             mean_pitch,
             mean_intensity,
-            jitter_local,
+            jitter_local_all_periods,
             shimmer_local,
             pitchs,
             pitchs_cleaned,
             intensity_values,
             temp_array,
             pause_percentage,
-            cumulative_pause
+            cumulative_pause,
+            point_process
         )
 
 
@@ -223,20 +165,20 @@ class VoiceAnalyzer:
 
         if jitter is None or np.isnan(jitter):
             result_jitter =  0  # 분석 실패 시 0점
-        if jitter < 0.02:
+        elif jitter < 0.25:
             result_jitter = 1
-        elif jitter < 0.03:
+        elif jitter < 0.35:
             result_jitter = 2
-        elif jitter < 0.035:
+        elif jitter < 0.45:
             result_jitter = 3
-        elif jitter < 0.045:
+        elif jitter < 0.55:
             result_jitter = 4
         else:
             result_jitter = 5
 
         if shimmer is None or np.isnan(shimmer):
             result_shimmer =  0
-        if shimmer < 0.17:
+        elif shimmer < 0.17:
             result_shimmer = 1
         elif shimmer < 0.22:
             result_shimmer = 2
@@ -292,7 +234,7 @@ class VoiceAnalyzer:
 
     def plot_results(self, mean_pitch, mean_intensity, 
                      jitter, shimmer, pitchs, pitchs_cleaned, intensity_values, 
-                     recognized_text, temp_array, pause_percentage, cumulative_pause, parent = None):
+                     recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info, parent = None):
         
         voice_screen = tk.Toplevel(parent)
         voice_screen.title('목소리 분석 그래프')
@@ -302,8 +244,10 @@ class VoiceAnalyzer:
         def open_result_frame():
             result_frame = tk.Toplevel(voice_screen)
             result_frame.title('분석 결과 창')
-            result_frame.geometry('1280x720+50+50')
+            result_frame.geometry('720x480+50+50')
             result_frame.config(bg = 'white')
+            for i in range(2):
+                result_frame.columnconfigure(i, weight=1, uniform="equal")
             
             meanLabel = tk.Label(result_frame, text = f'평균 주파수 : {mean_pitch}\n\n' +
                             f'평균 강도 : {mean_intensity}\n\n' + 
@@ -311,7 +255,7 @@ class VoiceAnalyzer:
                             f'shimmer : {shimmer}\n\n' + 
                             f'pause_percentage : {pause_percentage}', bg='white', padx = 20, pady = 20, 
                             font= ('Times', 15), relief='groove', bd=3)
-            meanLabel.place(x= 180, y= 50)
+            meanLabel.grid(row=0, column=0)
 
             (result_pitch, result_intensity, result_jitter, 
              result_shimmer, result_pause, result_score) = self.calScore(
@@ -325,12 +269,38 @@ class VoiceAnalyzer:
                                 f'총 점수는 {result_score}점입니다.',
                                 bg='white', padx = 20, pady = 20,
                                 font= ('Times', 15), relief='groove', bd=3)
-            resultLabel.place(x = 800, y =50)
+            resultLabel.grid(row=0, column=1)
 
             speechTextLabel = tk.Label(result_frame, text= '진술한 내용\n\n' + f'{recognized_text}', 
                                     font=('Arial', 15), relief='groove', bd=3, bg='white', 
                                     padx = 20, pady= 20, wraplength= 450)
-            speechTextLabel.place(relx=0.5, rely=0.65, anchor="center")
+            speechTextLabel.grid(row=1, columnspan=2)
+
+            def show_voice_info():
+                voice_info_frame = tk.Toplevel(result_frame)
+                voice_info_frame.title('음성 정보 창')
+                voice_info_frame.geometry('720x480+50+50')
+                voice_info_frame.config(bg='white')
+
+                pp_text = str(voice_info)  # 요약 텍스트 얻기
+
+                # 스크롤바와 텍스트 위젯 생성
+                scrollbar = tk.Scrollbar(voice_info_frame)
+                scrollbar.pack(side='right', fill='y')
+
+                text_widget = tk.Text(voice_info_frame, wrap='word', font=('Times', 12), padx=20, pady=20)
+                text_widget.pack(expand=True, fill='both')
+
+                # 텍스트 위젯에 텍스트 삽입
+                text_widget.insert('1.0', pp_text)
+                text_widget.config(state='disabled')  # 편집 불가능하게
+
+                # 스크롤바와 텍스트 위젯 연결
+                text_widget.config(yscrollcommand=scrollbar.set)
+                scrollbar.config(command=text_widget.yview)
+
+            buttonShowVoiceInfo = tk.Button(result_frame, text='음성 정보', command=show_voice_info, fg='white', bg = 'black')
+            buttonShowVoiceInfo.grid(row=2, columnspan=2)
 
 
         buttonShowResult = tk.Button(voice_screen, text='결과 창 열기', command=open_result_frame, fg='white', bg = 'black')
@@ -423,20 +393,20 @@ class VoiceAnalyzer:
                 os.remove(audio_path)
 
             (mean_pitch, mean_intensity, jitter, shimmer, pitchs, 
-             pitchs_cleaned, intensity_values, temp_array, pause_percentage, cumulative_pause) = self.analyze_audio(full_path)
-            
+             pitchs_cleaned, intensity_values, temp_array, pause_percentage, cumulative_pause, voice_info) = self.analyze_audio(full_path)
+
             if singleAnalysis:
                 self.plot_results(mean_pitch, mean_intensity, jitter, shimmer, 
                                 pitchs, pitchs_cleaned, intensity_values, 
-                                recognized_text, temp_array, pause_percentage, cumulative_pause)
+                                recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info)
             else:
                 return (mean_pitch, mean_intensity, jitter, shimmer, 
                                 pitchs, pitchs_cleaned, intensity_values, 
-                                recognized_text, temp_array, pause_percentage, cumulative_pause)
+                                recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info)
             
     def multi_analysis(self, mean_pitch, mean_intensity, jitter, shimmer, 
                                 pitchs, pitchs_cleaned, intensity_values, 
-                                recognized_text, temp_array, pause_percentage, cumulative_pause, parent = None):
+                                recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info, parent = None):
         self.plot_results(mean_pitch, mean_intensity, jitter, shimmer, 
                                 pitchs, pitchs_cleaned, intensity_values, 
-                                recognized_text, temp_array, pause_percentage, cumulative_pause, parent = None)
+                                recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info, parent = None)

@@ -210,7 +210,7 @@ class CombinedAnalyzer:
         
         (mean_pitch, mean_intensity, jitter, shimmer, 
         pitchs, pitchs_cleaned, intensity_values, 
-        recognized_text, temp_array, pause_percentage, cumulative_pause) = self.voice_analyzer.mainRecord("분석", entry_filename)
+        recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info) = self.voice_analyzer.mainRecord("분석", entry_filename)
 
         (result_pitch, result_intensity, result_jitter, 
         result_shimmer, result_pause, result_score) = self.voice_analyzer.calScore(mean_pitch, mean_intensity, jitter, shimmer, pause_percentage)
@@ -335,7 +335,7 @@ class CombinedAnalyzer:
         def run_voice_analysis_and_display():
             self.voice_analyzer.multi_analysis(mean_pitch, mean_intensity, jitter, shimmer, 
                                 pitchs, pitchs_cleaned, intensity_values, 
-                                recognized_text, temp_array, pause_percentage, cumulative_pause, parent=frame_analysis_display)
+                                recognized_text, temp_array, pause_percentage, cumulative_pause, voice_info, parent=frame_analysis_display)
             # 새 창에 목소리 분석 결과 표시 (여기서는 간단하게 Label로 표시)
 
         # 분석 관련 버튼을 담을 프레임
@@ -376,8 +376,8 @@ class CombinedAnalyzer:
                     final_score = max(selected_scores)
                     output_lines.append(f"최종 분석 결과, 거짓말 {final_score}단계입니다.")
                 elif scoring_method.get() == "average":
-                    final_score = sum(selected_scores) / len(selected_scores)
-                    output_lines.append(f"최종 분석 결과, 거짓말 {ceil(final_score)}단계입니다.")
+                    final_score = ceil(sum(selected_scores) / len(selected_scores))
+                    output_lines.append(f"최종 분석 결과, 거짓말 {final_score}단계입니다.")
                 final_text = "\n".join(output_lines)
             else:
                 final_text = "추가할 요소를 선택해주세요."
